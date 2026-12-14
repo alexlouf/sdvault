@@ -1,10 +1,100 @@
 import { enableZoom } from './zoom.js';
 
+// ----------------------------------------------------
+// Non-blocking Accessible Toast Notifications
+// ----------------------------------------------------
+function showToast(message, type = 'info') {
+  const container = document.getElementById('toast-container');
+  if (!container) {
+    console.warn(`[${type}]`, message);
+    return;
+  }
+
+  const toast = document.createElement('div');
+  toast.className = `toast toast-${type}`;
+  toast.setAttribute('role', type === 'error' ? 'alert' : 'status');
+
+  const supportsPopover = 'popover' in HTMLElement.prototype;
+  if (supportsPopover) {
+    toast.setAttribute('popover', 'manual');
+  }
+
+  const msgSpan = document.createElement('span');
+  msgSpan.className = 'toast-message';
+  msgSpan.textContent = String(message);
+
+  const closeBtn = document.createElement('button');
+  closeBtn.className = 'toast-close';
+  closeBtn.type = 'button';
+  closeBtn.setAttribute('aria-label', 'Fermer la notification');
+  closeBtn.textContent = '×';
+
+  toast.appendChild(msgSpan);
+  toast.appendChild(closeBtn);
+  container.appendChild(toast);
+
+  if (supportsPopover && typeof toast.showPopover === 'function') {
+    try {
+      toast.showPopover();
+    } catch (_) {
+      // Fallback to container positioning
+    }
+  }
+
+  // Reposition stacked top-layer popovers if needed
+  repositionPopovers();
+
+  let dismissed = false;
+  const duration = type === 'error' ? 6500 : 4500;
+  let timerId = null;
+
+  const dismiss = () => {
+    if (dismissed) return;
+    dismissed = true;
+    if (timerId) clearTimeout(timerId);
+    toast.classList.add('toast-leaving');
+    setTimeout(() => {
+      if (supportsPopover && typeof toast.hidePopover === 'function') {
+        try { toast.hidePopover(); } catch (_) {}
+      }
+      toast.remove();
+      repositionPopovers();
+    }, 200);
+  };
+
+  const scheduleDismiss = () => {
+    if (timerId) clearTimeout(timerId);
+    timerId = setTimeout(dismiss, duration);
+  };
+
+  closeBtn.addEventListener('click', dismiss);
+  toast.addEventListener('mouseenter', () => { if (timerId) clearTimeout(timerId); });
+  toast.addEventListener('mouseleave', scheduleDismiss);
+  toast.addEventListener('focusin', () => { if (timerId) clearTimeout(timerId); });
+  toast.addEventListener('focusout', scheduleDismiss);
+
+  scheduleDismiss();
+}
+
+function repositionPopovers() {
+  const container = document.getElementById('toast-container');
+  if (!container) return;
+  const toasts = [...container.querySelectorAll('.toast')];
+  let offset = 16;
+  for (let i = toasts.length - 1; i >= 0; i--) {
+    const t = toasts[i];
+    if (t.matches(':popover-open')) {
+      t.style.bottom = `calc(${offset}px + env(safe-area-inset-bottom, 0px))`;
+      offset += t.offsetHeight + 10;
+    }
+  }
+}
+
 window.addEventListener("error", (e) => {
-  alert("Global Error: " + e.message + " at " + e.filename + ":" + e.lineno);
+  showToast(`Erreur : ${e.message}`, 'error');
 });
 window.addEventListener("unhandledrejection", (e) => {
-  alert("Unhandled Promise Rejection: " + e.reason);
+  showToast(`Erreur asynchrone : ${e.reason}`, 'error');
 });
 
 let tauriCore, tauriEvent;
@@ -13,7 +103,7 @@ try {
   tauriEvent = window.__TAURI__.event;
 } catch (e) {
   console.error("Tauri initialization error: ", e);
-  alert("Erreur critique: Tauri n'est pas initialisé correctement.");
+  showToast("Erreur critique: Tauri n'est pas initialisé correctement.", 'error');
 }
 
 const invoke = (...args) => tauriCore.invoke(...args);
@@ -22,13 +112,36 @@ const listen = (...args) => tauriEvent.listen(...args);
 // ----------------------------------------------------
 // Application State
 // ----------------------------------------------------
+let isMobilePlatform = false;
+function isTouchUI() {
+  return isMobilePlatform || window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+}
+
 let scannedDays = {};          // { [date]: MediaFile[] }
 let cachedGroupedDays = {};    // { [date]: GroupedItem[] } - Memoized grouping cache
-let selectedFiles = new Set(); // Set of absolute file paths
-let favoriteFiles = new Set(); // Set of absolute file paths
+let selectedFiles = new Set(); // Set of source paths / saf-file IDs
+let favoriteFiles = new Set(); // Set of source paths / saf-file IDs
 let daySuffixes = {};          // { [date]: string }
 let deleteSourceAfterImport = false; // Toggle for Copy (false) vs Cut (true)
 let stackModes = {};           // { [baseKey]: 'both' | 'jpg' }
+
+// Modal History Stack State (Android Back gesture support)
+let modalHistoryDepth = 0;
+let closingFromPopstate = false;
+
+function pushModalHistory(modalName) {
+  if (modalHistoryDepth === 0) {
+    history.pushState({ sdVaultModal: modalName }, '');
+    modalHistoryDepth = 1;
+  }
+}
+
+function popModalHistoryIfNeeded() {
+  if (!closingFromPopstate && modalHistoryDepth > 0) {
+    modalHistoryDepth = 0;
+    history.back();
+  }
+}
 
 // Burst Inspector State
 let currentBurstItem = null;
@@ -39,10 +152,11 @@ let burstViewMode = 'solo';    // 'solo' | 'split'
 // UI Elements References
 // ----------------------------------------------------
 let elSourcePath, elDestPath, elBtnScan, elBtnImport, elTimelineArea;
+let elSettingsPanel, elSettingsCollapsedBar, elSettingsSummaryLabel, elBtnToggleSettings, elBtnCollapseSettings;
 let elEmptyState, elScanLoader, elTxtSummary;
 let elModalImport, elModalTitle, elImportProgressView, elImportProgressFill;
 let elImportStatusText, elImportReportView, elBtnModalClose;
-let elStatCopied, elStatFavs, elStatSaved;
+let elStatCopied, elStatFavs, elStatFavsLabel, elStatSaved, elStatSavedCard, elReportStatsGrid, elImportReportDesc;
 let elBtnSelectSource, elBtnSelectDest;
 let elTimelineControls, elBtnSelectAll, elBtnDeselectAll;
 let elBtnModeCopy, elBtnModeCut, elBtnGlobalBoth, elBtnGlobalJpg;
@@ -385,6 +499,152 @@ function renderTimeline() {
   refreshIcons(elTimelineArea);
 }
 
+// Touch helpers: Long-press & Swipe navigation
+function attachLongPress(element, onLongPress, onConsumedFlagSetter) {
+  let pressTimer = null;
+  let startX = 0;
+  let startY = 0;
+
+  const cancel = () => {
+    if (pressTimer) {
+      clearTimeout(pressTimer);
+      pressTimer = null;
+    }
+  };
+
+  element.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1) {
+      cancel();
+      return;
+    }
+    if (e.target.closest('input') || e.target.closest('button') || e.target.closest('.stack-mode-pill')) {
+      return;
+    }
+    const t = e.touches[0];
+    startX = t.clientX;
+    startY = t.clientY;
+    pressTimer = setTimeout(() => {
+      pressTimer = null;
+      if (onConsumedFlagSetter) onConsumedFlagSetter(true);
+      if (navigator.vibrate) navigator.vibrate(15);
+      onLongPress();
+    }, 450);
+  }, { passive: true });
+
+  element.addEventListener('touchmove', (e) => {
+    if (!pressTimer || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    if (Math.hypot(t.clientX - startX, t.clientY - startY) > 12) {
+      cancel();
+    }
+  }, { passive: true });
+
+  element.addEventListener('touchend', cancel, { passive: true });
+  element.addEventListener('touchcancel', cancel, { passive: true });
+}
+
+function attachSwipeNavigation(element, { onSwipeLeft, onSwipeRight, onSwipeDown, canSwipe }) {
+  let startX = 0;
+  let startY = 0;
+  let lastX = 0;
+  let lastY = 0;
+  let tracking = false;
+  let multiTouch = false;
+
+  element.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1) {
+      multiTouch = true;
+      tracking = false;
+      return;
+    }
+    if (e.target.closest('button') || e.target.closest('input') || e.target.closest('label') ||
+        e.target.closest('.stack-mode-pill') || e.target.closest('.lightbox-meta') || e.target.tagName === 'VIDEO') {
+      tracking = false;
+      return;
+    }
+    if (canSwipe && !canSwipe()) {
+      tracking = false;
+      return;
+    }
+    const t = e.touches[0];
+    startX = lastX = t.clientX;
+    startY = lastY = t.clientY;
+    tracking = true;
+    multiTouch = false;
+  }, { passive: true });
+
+  element.addEventListener('touchmove', (e) => {
+    if (e.touches.length > 1) {
+      multiTouch = true;
+      tracking = false;
+      return;
+    }
+    if (!tracking || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    lastX = t.clientX;
+    lastY = t.clientY;
+  }, { passive: true });
+
+  element.addEventListener('touchend', () => {
+    if (!tracking || multiTouch) {
+      tracking = false;
+      return;
+    }
+    tracking = false;
+    if (canSwipe && !canSwipe()) return;
+
+    const dx = lastX - startX;
+    const dy = lastY - startY;
+
+    if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+      if (dx < 0 && onSwipeLeft) onSwipeLeft();
+      else if (dx > 0 && onSwipeRight) onSwipeRight();
+    } else if (dy > 90 && Math.abs(dy) > Math.abs(dx) * 1.4) {
+      if (onSwipeDown) onSwipeDown();
+    }
+  }, { passive: true });
+
+  element.addEventListener('touchcancel', () => {
+    tracking = false;
+  }, { passive: true });
+}
+
+// Settings panel helpers
+function getSelectedSourcePath() {
+  return (elSourcePath?.dataset.rawPath || elSourcePath?.value || '').trim();
+}
+
+function getSelectedDestPath() {
+  return (elDestPath?.dataset.rawPath || elDestPath?.value || '').trim();
+}
+
+function updateSettingsSummaryLabel() {
+  if (!elSettingsSummaryLabel) return;
+  const srcLabel = (elSourcePath?.value || '').trim() || 'Source non définie';
+  const dstLabel = (elDestPath?.value || '').trim() || 'Destination à définir';
+  const shorten = (s) => (s.length > 22 ? '…' + s.slice(-20) : s);
+  elSettingsSummaryLabel.textContent = `${shorten(srcLabel)} → ${shorten(dstLabel)}`;
+}
+
+function setSettingsCollapsed(collapsed) {
+  if (!elSettingsPanel || !elSettingsCollapsedBar) return;
+  elSettingsPanel.classList.toggle('collapsed', collapsed);
+  elSettingsCollapsedBar.classList.toggle('hidden', !collapsed);
+  updateSettingsSummaryLabel();
+}
+
+function applyPickedFolder(inputEl, pickResult) {
+  if (!inputEl || !pickResult) return;
+  if (typeof pickResult === 'string') {
+    inputEl.value = pickResult;
+    delete inputEl.dataset.rawPath;
+  } else {
+    inputEl.value = pickResult.label || pickResult.path || '';
+    inputEl.dataset.rawPath = pickResult.path || '';
+  }
+  updateSettingsSummaryLabel();
+}
+
 // Render a Standard Single or RAW+JPG Stack Card
 function renderStandardCard(item, grid) {
   const isSelected = item.type === 'stack' 
@@ -464,21 +724,42 @@ function renderStandardCard(item, grid) {
     </div>
   `;
 
-  card.addEventListener('click', (e) => {
-    if (e.target.closest('input') || e.target.closest('button') || e.target.closest('.stack-mode-pill')) return;
-    toggleItemSelection(item, card);
-  });
+  let longPressTriggered = false;
+  attachLongPress(
+    card,
+    () => toggleItemSelection(item, card),
+    (val) => { longPressTriggered = val; }
+  );
 
-  card.addEventListener('dblclick', () => {
+  const openStandardLightbox = () => {
     lightboxItems = getTimelineItems();
     const currentIdx = lightboxItems.findIndex(x => {
       if (x.type === 'burst') return false;
       return x.files && x.files.some(f => item.files.some(i => i.path === f.path));
     });
     openLightbox(currentIdx);
+  };
+
+  card.addEventListener('click', (e) => {
+    if (e.target.closest('input') || e.target.closest('button') || e.target.closest('.stack-mode-pill')) return;
+    if (longPressTriggered) {
+      longPressTriggered = false;
+      return;
+    }
+    if (isTouchUI()) {
+      openStandardLightbox();
+    } else {
+      toggleItemSelection(item, card);
+    }
   });
 
-  card.querySelector('.item-checkbox').addEventListener('change', () => {
+  card.addEventListener('dblclick', () => {
+    if (!isTouchUI()) openStandardLightbox();
+  });
+
+  const cbEl = card.querySelector('.item-checkbox');
+  cbEl.addEventListener('click', (e) => e.stopPropagation());
+  cbEl.addEventListener('change', () => {
     toggleItemSelection(item, card);
   });
 
@@ -489,12 +770,7 @@ function renderStandardCard(item, grid) {
 
   card.querySelector('.btn-preview-zoom').addEventListener('click', (e) => {
     e.stopPropagation();
-    lightboxItems = getTimelineItems();
-    const currentIdx = lightboxItems.findIndex(x => {
-      if (x.type === 'burst') return false;
-      return x.files && x.files.some(f => item.files.some(i => i.path === f.path));
-    });
-    openLightbox(currentIdx);
+    openStandardLightbox();
   });
 
   if (item.type === 'stack') {
@@ -584,10 +860,12 @@ function renderBurstCard(burstItem, grid) {
     cb.indeterminate = info.isPartial;
   }
 
-  card.addEventListener('click', (e) => {
-    if (e.target.closest('input') || e.target.closest('button')) return;
-    toggleBurstSelection(burstItem, card);
-  });
+  let longPressTriggered = false;
+  attachLongPress(
+    card,
+    () => toggleBurstSelection(burstItem, card),
+    (val) => { longPressTriggered = val; }
+  );
 
   const handleOpenBurst = () => {
     lightboxItems = getTimelineItems();
@@ -601,9 +879,25 @@ function renderBurstCard(burstItem, grid) {
     openBurstInspector(burstItem);
   };
 
-  card.addEventListener('dblclick', handleOpenBurst);
+  card.addEventListener('click', (e) => {
+    if (e.target.closest('input') || e.target.closest('button')) return;
+    if (longPressTriggered) {
+      longPressTriggered = false;
+      return;
+    }
+    if (isTouchUI()) {
+      handleOpenBurst();
+    } else {
+      toggleBurstSelection(burstItem, card);
+    }
+  });
+
+  card.addEventListener('dblclick', () => {
+    if (!isTouchUI()) handleOpenBurst();
+  });
 
   if (cb) {
+    cb.addEventListener('click', (e) => e.stopPropagation());
     cb.addEventListener('change', () => {
       toggleBurstSelection(burstItem, card);
     });
@@ -1056,12 +1350,13 @@ function openLightbox(index, direction = 0) {
   elBtnLightboxNext.style.display = index === lightboxItems.length - 1 ? "none" : "flex";
 
   elModalLightbox.classList.remove("hidden");
+  pushModalHistory('lightbox');
   updateLightboxSelectionVisuals(item);
   updateLightboxFavoriteVisuals(item);
   refreshIcons(elModalLightbox);
 }
 
-function closeLightbox() {
+function closeLightbox(syncHistory = true) {
   currentLightboxLoadId++;
   if (lightboxHdTimeout) {
     clearTimeout(lightboxHdTimeout);
@@ -1071,6 +1366,7 @@ function closeLightbox() {
   elLightboxImg.src = "";
   elLightboxVideo.pause();
   elLightboxVideo.src = "";
+  if (syncHistory) popModalHistoryIfNeeded();
   updateSummary();
 }
 
@@ -1106,6 +1402,7 @@ function openBurstInspector(burstItem, startIdx) {
   burstViewMode = 'solo';
 
   elModalBurstInspector.classList.remove("hidden");
+  pushModalHistory('burst');
   if (elBurstSoloImg.resetZoom) elBurstSoloImg.resetZoom();
   if (elBurstSplitImgActive.resetZoom) elBurstSplitImgActive.resetZoom();
   if (elBurstSplitImgRef.resetZoom) elBurstSplitImgRef.resetZoom();
@@ -1114,7 +1411,7 @@ function openBurstInspector(burstItem, startIdx) {
   refreshIcons(elModalBurstInspector);
 }
 
-function closeBurstInspector() {
+function closeBurstInspector(syncHistory = true) {
   currentBurstSoloLoadId++;
   currentBurstSplitActiveLoadId++;
   currentBurstSplitRefLoadId++;
@@ -1126,6 +1423,7 @@ function closeBurstInspector() {
     updateBurstCardVisuals(currentBurstItem);
   }
   currentBurstItem = null;
+  if (syncHistory) popModalHistoryIfNeeded();
   updateSummary();
 }
 
@@ -1395,9 +1693,10 @@ function updateSummary() {
 
 // Start SD Card Scan
 async function startScan() {
-  const sourcePath = elSourcePath.value.trim();
+  const sourcePath = getSelectedSourcePath();
   if (!sourcePath) {
-    alert("Veuillez renseigner un dossier source.");
+    setSettingsCollapsed(false);
+    showToast("Veuillez sélectionner un dossier source (carte SD).", 'info');
     return;
   }
 
@@ -1449,9 +1748,17 @@ async function startScan() {
     renderTimeline();
     updateSummary();
 
+    const hasMedia = Object.keys(cachedGroupedDays).length > 0;
+    if (hasMedia && (isMobilePlatform || window.innerWidth <= 768)) {
+      if (elBtnCollapseSettings) elBtnCollapseSettings.classList.remove('hidden');
+      setSettingsCollapsed(true);
+    } else if (!hasMedia) {
+      showToast("Aucun média compatible (JPG, RAW, vidéo) trouvé dans ce dossier.", 'info');
+    }
+
   } catch (error) {
     console.error(error);
-    alert(`Erreur de scan : ${error}`);
+    showToast(`Erreur de scan : ${error}`, 'error');
     elEmptyState.classList.remove('hidden');
   } finally {
     if (unlistenScan) unlistenScan();
@@ -1462,9 +1769,10 @@ async function startScan() {
 
 // Run Import operation
 async function runImport() {
-  const destPath = elDestPath.value.trim();
+  const destPath = getSelectedDestPath();
   if (!destPath) {
-    alert("Veuillez renseigner un dossier de destination.");
+    setSettingsCollapsed(false);
+    showToast("Veuillez sélectionner un dossier de destination.", 'info');
     return;
   }
 
@@ -1486,7 +1794,7 @@ async function runImport() {
   }).filter(day => day.files.length > 0);
 
   if (importDaysConfig.length === 0) {
-    alert("Aucun fichier sélectionné pour l'importation.");
+    showToast("Aucun fichier sélectionné pour l'importation.", 'info');
     return;
   }
 
@@ -1524,8 +1832,9 @@ async function runImport() {
       elImportStatusText.textContent = `[${current}/${total}] Copie de ${file_name}...`;
     });
 
+    let importResult = null;
     try {
-      await invoke("start_import", { destination: destPath, days: importDaysConfig, deleteSource: deleteSourceAfterImport });
+      importResult = await invoke("start_import", { destination: destPath, days: importDaysConfig, deleteSource: deleteSourceAfterImport });
     } finally {
       unlistenImport();
     }
@@ -1537,6 +1846,25 @@ async function runImport() {
     elStatFavs.textContent = favoriteCount;
     elStatSaved.textContent = formatBytes(savedBytes);
 
+    const usedHardlinks = importResult && typeof importResult.used_hardlinks === 'boolean'
+      ? importResult.used_hardlinks
+      : !isMobilePlatform;
+
+    if (elStatFavsLabel) {
+      elStatFavsLabel.textContent = usedHardlinks ? "Favoris (Hardlinks)" : "Favoris (Copiés)";
+    }
+    if (elStatSavedCard) {
+      elStatSavedCard.classList.toggle('hidden', !usedHardlinks);
+    }
+    if (elReportStatsGrid) {
+      elReportStatsGrid.classList.toggle('two-cols', !usedHardlinks);
+    }
+    if (elImportReportDesc) {
+      elImportReportDesc.innerHTML = usedHardlinks
+        ? 'Les fichiers favoris ont été liés par lien matériel (Hardlinks) dans le sous-dossier <code>favoris/</code>, n\'occupant aucun espace supplémentaire.'
+        : 'Les fichiers favoris ont été copiés dans le sous-dossier <code>favoris/</code> pour un accès direct.';
+    }
+
     elImportProgressView.classList.add('hidden');
     elImportReportView.classList.remove('hidden');
     elBtnModalClose.classList.remove('hidden');
@@ -1545,7 +1873,7 @@ async function runImport() {
 
   } catch (error) {
     console.error(error);
-    alert(`Erreur d'importation : ${error}`);
+    showToast(`Erreur d'importation : ${error}`, 'error');
     elModalImport.classList.add('hidden');
   }
 }
@@ -1737,6 +2065,11 @@ window.addEventListener("DOMContentLoaded", async () => {
   // Bind UI References
   elSourcePath = document.querySelector("#source-path");
   elDestPath = document.querySelector("#dest-path");
+  elSettingsPanel = document.querySelector("#settings-panel");
+  elSettingsCollapsedBar = document.querySelector("#settings-collapsed-bar");
+  elSettingsSummaryLabel = document.querySelector("#settings-summary-label");
+  elBtnToggleSettings = document.querySelector("#btn-toggle-settings");
+  elBtnCollapseSettings = document.querySelector("#btn-collapse-settings");
   elBtnScan = document.querySelector("#btn-scan");
   elBtnImport = document.querySelector("#btn-import");
   elTimelineArea = document.querySelector("#timeline-area");
@@ -1753,9 +2086,29 @@ window.addEventListener("DOMContentLoaded", async () => {
   elBtnModalClose = document.querySelector("#btn-modal-close");
   elStatCopied = document.querySelector("#stat-copied");
   elStatFavs = document.querySelector("#stat-favs");
+  elStatFavsLabel = document.querySelector("#stat-favs-label");
   elStatSaved = document.querySelector("#stat-saved");
+  elStatSavedCard = document.querySelector("#stat-saved-card");
+  elReportStatsGrid = document.querySelector("#report-stats-grid");
+  elImportReportDesc = document.querySelector("#import-report-desc");
 
-  // Fetch and display version
+  // Detect mobile platform and fetch version
+  try {
+    isMobilePlatform = await invoke("is_mobile");
+    if (isMobilePlatform) {
+      document.body.classList.add("is-mobile");
+      elSourcePath.readOnly = true;
+      elDestPath.readOnly = true;
+      elSourcePath.placeholder = "Toucher pour choisir la carte SD...";
+      elDestPath.placeholder = "Toucher pour choisir la destination...";
+    }
+    if (isTouchUI()) {
+      document.body.classList.add("is-touch");
+    }
+  } catch (e) {
+    console.warn("Could not detect mobile platform:", e);
+  }
+
   try {
     const version = await invoke("get_app_version");
     const badge = document.querySelector("#app-version-badge");
@@ -1859,15 +2212,41 @@ window.addEventListener("DOMContentLoaded", async () => {
     elBtnModeCopy.classList.remove("active");
   });
 
-  elBtnSelectSource.addEventListener("click", async () => {
+  const pickSourceFolder = async () => {
     const selected = await invoke("select_folder", { title: "Sélectionner le dossier source (Carte SD)" });
-    if (selected) elSourcePath.value = selected;
+    applyPickedFolder(elSourcePath, selected);
+  };
+
+  const pickDestFolder = async () => {
+    const selected = await invoke("select_folder", { title: "Sélectionner le dossier de destination (Archivage)" });
+    applyPickedFolder(elDestPath, selected);
+  };
+
+  elBtnSelectSource.addEventListener("click", pickSourceFolder);
+  elBtnSelectDest.addEventListener("click", pickDestFolder);
+
+  elSourcePath.addEventListener("input", () => {
+    delete elSourcePath.dataset.rawPath;
+    updateSettingsSummaryLabel();
+  });
+  elDestPath.addEventListener("input", () => {
+    delete elDestPath.dataset.rawPath;
+    updateSettingsSummaryLabel();
   });
 
-  elBtnSelectDest.addEventListener("click", async () => {
-    const selected = await invoke("select_folder", { title: "Sélectionner le dossier de destination (Archivage)" });
-    if (selected) elDestPath.value = selected;
+  elSourcePath.addEventListener("click", () => {
+    if (isMobilePlatform) pickSourceFolder();
   });
+  elDestPath.addEventListener("click", () => {
+    if (isMobilePlatform) pickDestFolder();
+  });
+
+  if (elBtnToggleSettings) {
+    elBtnToggleSettings.addEventListener("click", () => setSettingsCollapsed(false));
+  }
+  if (elBtnCollapseSettings) {
+    elBtnCollapseSettings.addEventListener("click", () => setSettingsCollapsed(true));
+  }
 
   elBtnModalClose.addEventListener("click", () => {
     elModalImport.classList.add('hidden');
@@ -1890,7 +2269,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     updateSummary();
   });
 
-  elBtnLightboxClose.addEventListener("click", closeLightbox);
+  elBtnLightboxClose.addEventListener("click", () => closeLightbox());
   elBtnLightboxPrev.addEventListener("click", () => navigateLightbox(-1));
   elBtnLightboxNext.addEventListener("click", () => navigateLightbox(1));
   elBtnLightboxSelect.addEventListener("change", toggleLightboxSelection);
@@ -1914,7 +2293,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   });
 
   // Burst Inspector Listeners
-  elBtnBurstClose.addEventListener("click", closeBurstInspector);
+  elBtnBurstClose.addEventListener("click", () => closeBurstInspector());
 
   elBtnBurstViewSolo.addEventListener("click", () => {
     burstViewMode = 'solo';
@@ -1931,7 +2310,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       activeBurstIdx--;
       renderBurstInspector();
     } else if (lightboxIndex !== -1 && lightboxIndex > 0) {
-      closeBurstInspector();
+      closeBurstInspector(false);
       openLightbox(lightboxIndex - 1, -1);
     }
   });
@@ -1941,7 +2320,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       activeBurstIdx++;
       renderBurstInspector();
     } else if (lightboxIndex !== -1 && lightboxIndex < lightboxItems.length - 1) {
-      closeBurstInspector();
+      closeBurstInspector(false);
       openLightbox(lightboxIndex + 1, 1);
     }
   });
@@ -2018,6 +2397,33 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (e.target === elModalBurstInspector) closeBurstInspector();
   });
 
+  // Swipe Navigation (Mobile / Touch)
+  attachSwipeNavigation(elModalLightbox, {
+    canSwipe: () => !(elLightboxImg.isZoomed && elLightboxImg.isZoomed()),
+    onSwipeLeft: () => navigateLightbox(1),
+    onSwipeRight: () => navigateLightbox(-1),
+    onSwipeDown: () => closeLightbox()
+  });
+
+  attachSwipeNavigation(elBurstStageSolo, {
+    canSwipe: () => !(elBurstSoloImg.isZoomed && elBurstSoloImg.isZoomed()),
+    onSwipeLeft: () => elBtnBurstNext.click(),
+    onSwipeRight: () => elBtnBurstPrev.click(),
+    onSwipeDown: () => closeBurstInspector()
+  });
+
+  // Android Back Button / Gesture Support
+  window.addEventListener("popstate", () => {
+    closingFromPopstate = true;
+    modalHistoryDepth = 0;
+    if (!elModalBurstInspector.classList.contains("hidden")) {
+      closeBurstInspector(false);
+    } else if (!elModalLightbox.classList.contains("hidden")) {
+      closeLightbox(false);
+    }
+    closingFromPopstate = false;
+  });
+
   // Global Keyboard Navigation (Lightbox & Burst Inspector)
   window.addEventListener("keydown", (e) => {
     // Burst Inspector Keyboard Controls
@@ -2029,7 +2435,7 @@ window.addEventListener("DOMContentLoaded", async () => {
           activeBurstIdx--;
           renderBurstInspector();
         } else if (lightboxIndex !== -1 && lightboxIndex > 0) {
-          closeBurstInspector();
+          closeBurstInspector(false);
           openLightbox(lightboxIndex - 1, -1);
         }
       } else if (e.key === "ArrowRight") {
@@ -2037,7 +2443,7 @@ window.addEventListener("DOMContentLoaded", async () => {
           activeBurstIdx++;
           renderBurstInspector();
         } else if (lightboxIndex !== -1 && lightboxIndex < lightboxItems.length - 1) {
-          closeBurstInspector();
+          closeBurstInspector(false);
           openLightbox(lightboxIndex + 1, 1);
         }
       } else if (e.key === " " || e.key.toLowerCase() === "s") {

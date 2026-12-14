@@ -161,6 +161,8 @@ fn test_build_asset_url() {
     // Let's verify normalize_asset_path recovers the original path!
     let pathname = if url.starts_with("vault-asset://localhost/") {
         &url["vault-asset://localhost".len()..]
+    } else if url.starts_with("http://vault-asset.localhost/") {
+        &url["http://vault-asset.localhost".len()..]
     } else {
         &url
     };

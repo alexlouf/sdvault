@@ -25,12 +25,17 @@ serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }
 rayon = "1.8"
 kamadak-exif = "0.6"
-window-vibrancy = "0.7"
 mime_guess = "2.0"
 percent-encoding = "2.3"
-rfd = "0.15"
 lru = "0.12"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+window-vibrancy = "0.7"
+rfd = "0.15"
 mimalloc = { version = "0.1", default-features = false }
+
+[target.'cfg(target_os = "android")'.dependencies]
+tauri-plugin-android-fs = { version = "31.0.1", default-features = false }
 
 [profile.release]
 opt-level = 3

@@ -2,12 +2,10 @@
 <html lang="fr">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>SD-Vault</title>
-    <!-- Modern Google Font -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <!-- Non-blocking Google Font (falls back immediately to system font when offline) -->
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
     <!-- Lucide Icons -->
     <script src="lucide.min.js"></script>
     <link rel="stylesheet" href="styles.css" />
@@ -28,22 +26,37 @@
       </header>
 
       <!-- Path Settings Panel -->
-      <section class="settings-panel card">
-        <div class="input-group">
-          <label for="source-path"><i data-lucide="folder-search"></i> Dossier Source (Carte SD)</label>
-          <div class="input-with-action">
-            <input type="text" id="source-path" placeholder="Sélectionner ou coller le dossier source..." />
-            <button id="btn-select-source" class="btn btn-primary" title="Parcourir..."><i data-lucide="folder-open"></i></button>
-            <button id="btn-scan" class="btn btn-accent btn-glow"><i data-lucide="refresh-cw"></i> Scanner</button>
+      <section class="settings-panel card" id="settings-panel">
+        <div class="settings-collapsed-bar hidden" id="settings-collapsed-bar">
+          <div class="settings-summary-text">
+            <i data-lucide="folder-sync"></i>
+            <span id="settings-summary-label">Source → Destination</span>
           </div>
+          <button id="btn-toggle-settings" class="btn btn-secondary btn-sm" type="button">
+            <i data-lucide="sliders-horizontal"></i> Modifier
+          </button>
         </div>
-
-        <div class="input-group">
-          <label for="dest-path"><i data-lucide="folder-archive"></i> Dossier de Destination (Archivage)</label>
-          <div class="input-with-action">
-            <input type="text" id="dest-path" placeholder="Sélectionner ou coller le dossier de destination..." />
-            <button id="btn-select-dest" class="btn btn-primary" title="Parcourir..."><i data-lucide="folder-open"></i></button>
+        <div class="settings-fields" id="settings-fields">
+          <div class="input-group">
+            <label for="source-path"><i data-lucide="folder-search"></i> Dossier Source (Carte SD)</label>
+            <div class="input-with-action">
+              <input type="text" id="source-path" placeholder="Sélectionner ou coller le dossier source..." />
+              <button id="btn-select-source" class="btn btn-primary" title="Parcourir..." aria-label="Sélectionner le dossier source"><i data-lucide="folder-open"></i></button>
+              <button id="btn-scan" class="btn btn-accent btn-glow"><i data-lucide="refresh-cw"></i> Scanner</button>
+            </div>
           </div>
+
+          <div class="input-group">
+            <label for="dest-path"><i data-lucide="folder-archive"></i> Dossier de Destination (Archivage)</label>
+            <div class="input-with-action">
+              <input type="text" id="dest-path" placeholder="Sélectionner ou coller le dossier de destination..." />
+              <button id="btn-select-dest" class="btn btn-primary" title="Parcourir..." aria-label="Sélectionner le dossier de destination"><i data-lucide="folder-open"></i></button>
+            </div>
+          </div>
+
+          <button id="btn-collapse-settings" class="btn btn-secondary btn-sm settings-collapse-btn hidden" type="button">
+            <i data-lucide="chevron-up"></i> Masquer les dossiers
+          </button>
         </div>
       </section>
 
@@ -132,21 +145,21 @@
                 <i data-lucide="check-circle-2"></i>
               </div>
               <h4>Importation terminée avec succès !</h4>
-              <div class="report-stats">
+              <div class="report-stats" id="report-stats-grid">
                 <div class="stat-card">
                   <span class="stat-val" id="stat-copied">0</span>
                   <span class="stat-label">Fichiers copiés</span>
                 </div>
                 <div class="stat-card">
                   <span class="stat-val" id="stat-favs">0</span>
-                  <span class="stat-label">Favoris (Hardlinks)</span>
+                  <span class="stat-label" id="stat-favs-label">Favoris (Hardlinks)</span>
                 </div>
-                <div class="stat-card">
+                <div class="stat-card" id="stat-saved-card">
                   <span class="stat-val" id="stat-saved">0 MB</span>
                   <span class="stat-label">Espace disque économisé</span>
                 </div>
               </div>
-              <p class="report-desc">Les fichiers favoris ont été liés par lien matériel (Hardlinks) dans le sous-dossier <code>favoris/</code>, n'occupant aucun espace supplémentaire.</p>
+              <p class="report-desc" id="import-report-desc">Les fichiers favoris ont été liés par lien matériel (Hardlinks) dans le sous-dossier <code>favoris/</code>, n'occupant aucun espace supplémentaire.</p>
             </div>
           </div>
 
@@ -158,19 +171,23 @@
 
       <!-- Glassmorphic Lightbox Modal -->
       <div id="modal-lightbox" class="modal-backdrop hidden">
-        <button id="btn-lightbox-close" class="lightbox-nav-btn close-btn" title="Fermer (Échap ou Clic extérieur)"><i data-lucide="x"></i></button>
-        <button id="btn-lightbox-prev" class="lightbox-nav-btn prev-btn" title="Précédent (←)"><i data-lucide="chevron-left"></i></button>
+        <button id="btn-lightbox-close" class="lightbox-nav-btn close-btn" title="Fermer (Échap ou Clic extérieur)" aria-label="Fermer"><i data-lucide="x"></i></button>
+        <button id="btn-lightbox-prev" class="lightbox-nav-btn prev-btn" title="Précédent (←)" aria-label="Photo précédente"><i data-lucide="chevron-left"></i></button>
         
         <div class="lightbox-content">
           <img id="lightbox-img" class="lightbox-image" src="" alt="" />
-          <video id="lightbox-video" class="lightbox-video hidden" controls autoplay src=""></video>
+          <video id="lightbox-video" class="lightbox-video hidden" controls autoplay playsinline src=""></video>
           <div class="lightbox-meta">
             <div class="meta-header-row">
               <span id="lightbox-filename" class="meta-title"></span>
               <div class="lightbox-actions">
-                <input type="checkbox" id="btn-lightbox-select" class="item-checkbox" title="Sélectionner pour l'import (Espace)" />
-                <button id="btn-lightbox-star" class="btn-star" title="Ajouter aux favoris (F)">
+                <label class="touch-action-pill" for="btn-lightbox-select" title="Sélectionner pour l'import (Espace)">
+                  <input type="checkbox" id="btn-lightbox-select" class="item-checkbox" />
+                  <span class="touch-action-label">Importer</span>
+                </label>
+                <button id="btn-lightbox-star" class="btn-star touch-action-pill" title="Ajouter aux favoris (F)" aria-label="Ajouter aux favoris">
                   <i data-lucide="star"></i>
+                  <span class="touch-action-label">Favori</span>
                 </button>
               </div>
             </div>
@@ -182,7 +199,7 @@
           </div>
         </div>
         
-        <button id="btn-lightbox-next" class="lightbox-nav-btn next-btn" title="Suivant (→)"><i data-lucide="chevron-right"></i></button>
+        <button id="btn-lightbox-next" class="lightbox-nav-btn next-btn" title="Suivant (→)" aria-label="Photo suivante"><i data-lucide="chevron-right"></i></button>
       </div>
 
       <!-- Glassmorphic Burst Inspector Modal -->
@@ -230,14 +247,18 @@
 
           <!-- Quick Action Toolbar for Burst -->
           <div class="burst-quick-actions">
-            <div class="action-left" style="display: flex; align-items: center; gap: 16px;">
+            <div class="action-left">
               <span id="burst-active-meta" class="burst-meta-text"></span>
               
               <!-- Individual Controls for the Active Item -->
               <div class="lightbox-actions">
-                <input type="checkbox" id="btn-burst-active-select" class="item-checkbox" title="Sélectionner l'élément actif pour l'import (Espace)" />
-                <button id="btn-burst-active-star" class="btn-star" title="Ajouter l'élément actif aux favoris (F)">
+                <label class="touch-action-pill" for="btn-burst-active-select" title="Sélectionner l'élément actif pour l'import (Espace)">
+                  <input type="checkbox" id="btn-burst-active-select" class="item-checkbox" />
+                  <span class="touch-action-label">Importer</span>
+                </label>
+                <button id="btn-burst-active-star" class="btn-star touch-action-pill" title="Ajouter l'élément actif aux favoris (F)" aria-label="Ajouter aux favoris">
                   <i data-lucide="star"></i>
+                  <span class="touch-action-label">Favori</span>
                 </button>
               </div>
               
@@ -274,5 +295,6 @@
       </div>
 
     </div>
+    <div id="toast-container" class="toast-container" role="region" aria-label="Notifications" aria-live="polite"></div>
   </body>
 </html>

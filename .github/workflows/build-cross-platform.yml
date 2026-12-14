@@ -119,32 +119,30 @@ jobs:
         run: |
           mkdir -p ~/.gradle/init.d
           cat << 'EOF' > ~/.gradle/init.d/maven-mirror.gradle
-          def prependMirror = { repoHandler ->
-              try {
-                  def mirror = repoHandler.maven {
-                      url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
-                  }
-                  repoHandler.remove(mirror)
-                  repoHandler.add(0, mirror)
-              } catch (Throwable ignored) {}
-          }
-
           gradle.beforeSettings { settings ->
-              prependMirror(settings.pluginManagement.repositories)
-          }
-
-          gradle.settingsEvaluated { settings ->
-              prependMirror(settings.pluginManagement.repositories)
-              if (settings.dependencyResolutionManagement != null) {
-                  prependMirror(settings.dependencyResolutionManagement.repositories)
+              settings.pluginManagement {
+                  repositories {
+                      maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+                      google()
+                      gradlePluginPortal()
+                      mavenCentral()
+                  }
               }
           }
 
           allprojects {
               buildscript {
-                  prependMirror(repositories)
+                  repositories.all { repo ->
+                      if (repo instanceof MavenArtifactRepository && repo.url.toString().contains("repo.maven.apache.org")) {
+                          repo.setUrl("https://maven-central.storage-download.googleapis.com/maven2/")
+                      }
+                  }
               }
-              prependMirror(repositories)
+              repositories.all { repo ->
+                  if (repo instanceof MavenArtifactRepository && repo.url.toString().contains("repo.maven.apache.org")) {
+                      repo.setUrl("https://maven-central.storage-download.googleapis.com/maven2/")
+                  }
+              }
           }
           EOF
 
